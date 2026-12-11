@@ -1,0 +1,20 @@
+{
+  "name": "yc-maket",
+  "interface": {
+    "displayName": "YC Maket"
+  },
+  "plugins": [
+    {
+      "name": "maket",
+      "source": {
+        "source": "local",
+        "path": "./plugins/maket"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Design"
+    }
+  ]
+}

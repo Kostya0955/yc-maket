@@ -1,0 +1,11 @@
+{
+  "name": "maket",
+  "version": "1.0.0",
+  "description": "Редактируемые макеты консоли Yandex Cloud в Figma по описанию, скриншоту или прототипу.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Maket",
+    "shortDescription": "Макеты консоли Yandex Cloud в Figma",
+    "category": "Design"
+  }
+}

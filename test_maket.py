@@ -27,11 +27,37 @@ class TestStart(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.version(v)
 
+    def test_published_by_revision(self):
+        rev = "b" * 40
+        with patch.object(m,'output',return_value=(rev+"\trefs/heads/main\n").encode()), \
+             patch.object(m,'run',return_value={"name":"maket","version":m.VERSION}) as curl:
+            self.assertEqual(m.published(),m.VERSION)
+            self.assertIn("/"+rev+"/plugins/maket/",curl.call_args.args[-1])
+        with patch.object(m,'output',return_value=b"other\trefs/heads/main"), patch.object(m,'run') as curl:
+            with self.assertRaises(ValueError):
+                m.published()
+            curl.assert_not_called()
+
     def test_no_reinstall(self):
         with patch.object(m,'run') as cli:
             for v in (m.VERSION, '0.1.1'):
                 self.assertEqual("current", m.preflight(v)[0])
             cli.assert_not_called()
+
+    def test_marketplace_already_installed_update(self):
+        with patch.object(m,'installed',side_effect=[m.VERSION,"100.0.0"]), \
+             patch.object(m,'active_path',return_value=folder), patch.object(m,'run') as cli:
+            self.assertEqual(m.preflight("100.0.0")[0], "reload")
+            cli.assert_called_once_with("codex","plugin","marketplace","upgrade","yc-maket","--json",timeout=60)
+
+    def test_api_fallback(self):
+        rev = "c" * 40
+        ref = {"ref":"refs/heads/main", "object":{"type":"commit", "sha":rev}}
+        data = {"name":"maket","version":m.VERSION}
+        with patch.object(m,'output',side_effect=m.subprocess.TimeoutExpired(['git'],6)), \
+             patch.object(m,'request_json',side_effect=[ref,data]) as get:
+            self.assertEqual(m.published(),m.VERSION)
+            self.assertIn(rev, get.call_args.args[0])
 
     def test_new_and_stale_chats(self):
         future = "100.0.0"

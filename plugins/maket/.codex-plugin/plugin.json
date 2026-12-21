@@ -1,6 +1,6 @@
 {
   "name": "maket",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Макеты консоли Yandex Cloud в Figma по постановке, скриншоту или прототипу. Maket сам подбирает экраны, референсы и компоненты.",
   "skills": "./skills/",
   "interface": {

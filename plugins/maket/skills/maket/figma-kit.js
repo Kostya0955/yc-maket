@@ -118,6 +118,8 @@ async function maketClusterList(kit, src, dest, cfg) {
   await kit.loadFonts(menu)
   const root=src.clone()
   try {
+    // Some Plugin API hosts insert clones on the current page. Coordinates below are section-local.
+    if (root.parent?.id!==dest.id) dest.appendChild(root)
     root.x=x;root.y=y;root.name=name
     const {nav,body,filters,table,data,actions}=parts(root)
     const oldMenu=root.children[0], side=menu.createInstance()
@@ -184,6 +186,8 @@ async function maketClusterList(kit, src, dest, cfg) {
           r.children.some((c,j)=>c.width!==widths[j] || c.height!==r.height)) audit.errors.push(['alignment',r.id])
     }
     if (table.height!==47+rowHeight*rows.length || body.y+body.height>550) audit.errors.push(['tableHeight',table.id])
+    check(root.parent?.id===dest.id && dest.children.some(c=>c.id===root.id) &&
+          Math.abs(root.x-x)<.5 && Math.abs(root.y-y)<.5,'destination section')
     return {root,audit}
   } catch(e) {root.remove();throw e}
 }

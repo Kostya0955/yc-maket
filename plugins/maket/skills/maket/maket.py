@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 REPO = "https://github.com/Kostya0955/yc-maket"
 REMOTE = "https://raw.githubusercontent.com/Kostya0955/yc-maket/main/plugins/maket/.codex-plugin/plugin.json"
 PLUGIN = "maket@yc-maket"

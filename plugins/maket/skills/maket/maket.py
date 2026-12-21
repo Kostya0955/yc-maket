@@ -10,9 +10,9 @@ import time
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 REPO = "https://github.com/Kostya0955/yc-maket"
-REMOTE = "https://raw.githubusercontent.com/Kostya0955/yc-maket/main/plugins/maket/.codex-plugin/plugin.json"
+REMOTE = "https://raw.githubusercontent.com/Kostya0955/yc-maket/{revision}/plugins/maket/.codex-plugin/plugin.json"
 PLUGIN = "maket@yc-maket"
 HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
@@ -23,16 +23,41 @@ def version(v):
     return tuple(map(int, v.split(".")))
 
 
-def run(*cmd, timeout=12):
+def output(*cmd, timeout=12):
+    # Codex can remove the version directory that launched us during upgrade.
     result = subprocess.run(cmd, check=True, capture_output=True, timeout=timeout,
+                            cwd=HOME if HOME.is_dir() else Path.home(),
                             env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-    return json.loads(result.stdout)
+    return result.stdout
+
+
+def run(*cmd, timeout=12):
+    return json.loads(output(*cmd, timeout=timeout))
+
+
+def request_json(url):
+    return run("curl", "-q", "--fail", "--silent", "--max-time", "5",
+               "--max-filesize", "32768", "--proto", "=https", url, timeout=7)
 
 
 def published():
-    # Fixed endpoint, no redirects, no config files and no task or Figma data.
-    data = run("curl", "-q", "--fail", "--silent", "--max-time", "5",
-               "--max-filesize", "32768", "--proto", "=https", REMOTE, timeout=7)
+    # Raw /main/ can lag after a release. Read the immutable manifest for this HEAD.
+    try:
+        head = output("git", "-c", "credential.helper=", "ls-remote", "--refs", "--exit-code",
+                      REPO + ".git", "refs/heads/main", timeout=6)
+    except (OSError, subprocess.SubprocessError):
+        ref = request_json("https://api.github.com/repos/Kostya0955/yc-maket/git/ref/heads/main")
+        if ref["ref"] != "refs/heads/main" or ref["object"]["type"] != "commit":
+            raise ValueError("Unexpected API response")
+        revision = ref["object"]["sha"]
+    else:
+        match = re.fullmatch(rb"([0-9a-f]{40})\trefs/heads/main", head.strip())
+        if not match:
+            raise ValueError("Unexpected branch response")
+        revision = match[1].decode("ascii")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid branch revision")
+    data = request_json(REMOTE.format(revision=revision))
     if data["name"] != "maket":
         raise ValueError("Unexpected manifest")
     version(data["version"])
@@ -68,9 +93,10 @@ def preflight(remote):
     actual = installed()
     if version(actual) < version(remote):
         run("codex", "plugin", "marketplace", "upgrade", "yc-maket", "--json", timeout=60)
-        if version(installed()) < version(remote):
-            run("codex", "plugin", "add", PLUGIN, "--json", timeout=60)
         actual = installed()
+        if version(actual) < version(remote):
+            run("codex", "plugin", "add", PLUGIN, "--json", timeout=60)
+            actual = installed()
     if version(actual) < version(remote):
         raise ValueError("Installed plugin is older than the published version")
     return "reload", actual, active_path(actual)

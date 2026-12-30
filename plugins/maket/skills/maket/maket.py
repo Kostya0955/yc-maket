@@ -1,5 +1,6 @@
 """Maket preflight and local reference selection. Python 3.9+, stdlib only."""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,10 +8,13 @@ import re
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.2.2"
+VERSION = "1.3.0"
+_spec = importlib.util.spec_from_file_location("cloudini", HERE / "cloudini.py")
+cloudini = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cloudini)
 REPO = "https://github.com/Kostya0955/yc-maket"
 REMOTE = "https://raw.githubusercontent.com/Kostya0955/yc-maket/{revision}/plugins/maket/.codex-plugin/plugin.json"
 PLUGIN = "maket@yc-maket"
@@ -119,9 +123,12 @@ def normalize(value):
     value = value.strip().casefold()
     if "://" in value:
         url = urlsplit(value)
-        value = url.path if url.hostname == "console-preprod.yandex.cloud" else (url.hostname or "") + url.path
+        value = url.path if url.hostname in ("console-preprod.yandex.cloud","console.yandex.cloud") else (url.hostname or "") + url.path
+        tab = parse_qs(url.query).get("tab",[""])[0]
+        if re.fullmatch(r"[a-z0-9_-]+",tab):
+            value += "?tab="+tab
     value = re.sub(r"^/?folders/[^/]+/", "", value).strip("/")
-    return re.sub(r"(^|/)cluster/[^/]+", r"\1cluster/{id}", value)
+    return re.sub(r"(^|/)cluster/[^/?]+", r"\1cluster/{id}", value)
 
 
 def entries(text):
@@ -143,13 +150,28 @@ def routes(block):
             yield normalize(raw.replace(multi[0], choice) if multi else raw)
 
 
-def lookup(query, width, kinds, limit=4, root=HERE, state=""):
+def lookup(query, width, kinds, limit=4, root=HERE, state="", *, device=None,
+           env="preprod", theme="light", service=None, note=None):
     refs = root / "references"
     services = (refs / "services.md").read_text(encoding="utf-8")
     patterns = (refs / "patterns.md").read_text(encoding="utf-8")
     sections = {s.partition("\n")[0]: s.partition("\n")[2].strip()
                 for s in patterns.split("\n## ")[1:]}
     key = normalize(query)
+    if "://" in query:
+        host = urlsplit(query.strip()).hostname
+        if host in ("console.yandex.cloud","console-preprod.yandex.cloud"):
+            env = "prod" if host=="console.yandex.cloud" else "preprod"
+    device = device or ("touch" if width < 768 else "desktop")
+    index, status = cloudini.current()
+    extra = cloudini.report(index, status)
+    if index:
+        try:
+            extra.update(cloudini.lookup(index,key,width,env,state,device,theme,note,service))
+        except cloudini.ERRORS:
+            extra = {"status":"invalid-cache"}
+    if env != "preprod":
+        return dict(width=width,match="none",total=0,state_mentioned=None,records=[],patterns={},cloudini=extra)
     matches = []
     for line in entries(services):
         exact = bool(key) and key in routes(line)
@@ -166,6 +188,7 @@ def lookup(query, width, kinds, limit=4, root=HERE, state=""):
     if width >= 1024 and names and "shell" not in names and names[0] in ("list", "overview", "form"):
         names.insert(0, "shell")
     return {
+        "cloudini": extra,
         "width": width,
         "match": "route" if matches and matches[0][0] else "text" if matches else "none",
         "total": len(matches),
@@ -178,12 +201,35 @@ def lookup(query, width, kinds, limit=4, root=HERE, state=""):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "lookup"))
+    parser.add_argument("action", choices=("start", "lookup", "connect", "status"))
     parser.add_argument("query", nargs="?", default="")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--state", default="", help="Prefer records mentioning this state")
     parser.add_argument("--kind", choices=list(PATTERNS), action="append", default=[])
+    parser.add_argument("--machine", type=Path)
+    parser.add_argument("--vault", type=Path)
+    parser.add_argument("--device", choices=("desktop","touch"))
+    parser.add_argument("--env", choices=("preprod","prod"), default="preprod")
+    parser.add_argument("--theme", choices=("light","dark"), default="light")
+    parser.add_argument("--note", help="Exact vault note, e.g. Parts/DefinitionList")
+    parser.add_argument("--service", help="Disambiguate a shared route")
     args = parser.parse_args()
+    if args.width < 1:
+        parser.error("width must be positive")
+    if args.action == "connect":
+        if not (args.machine and args.vault):
+            parser.error("connect requires --machine and --vault")
+        try:
+            index = cloudini.connect(args.machine,args.vault)
+        except cloudini.ERRORS as error:
+            print(json.dumps({"status":"connect-failed","error":type(error).__name__,
+                              "reason":str(error) if type(error) is ValueError else "Check sources and access"}))
+            return 1
+        print(json.dumps(cloudini.report(index,"current")))
+        return 0
+    if args.action == "status":
+        print(json.dumps(cloudini.report(*cloudini.current())))
+        return 0
     started = time.monotonic()
     if args.action == "start":
         remote = None
@@ -199,8 +245,12 @@ def main():
                           "ms": round((time.monotonic()-started)*1000)}, ensure_ascii=False))
         if status == "reload":
             return 0
-    if args.query or args.kind:
-        print(json.dumps(lookup(args.query, args.width, args.kind, state=args.state), ensure_ascii=False, indent=2))
+    if args.query or args.kind or args.note:
+        print(json.dumps(lookup(args.query,args.width,args.kind,state=args.state,
+                                device=args.device,env=args.env,theme=args.theme,
+                                service=args.service,note=args.note), ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(cloudini.report(*cloudini.current())))
     return 0
 
 

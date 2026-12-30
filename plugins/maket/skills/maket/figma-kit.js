@@ -57,7 +57,92 @@ function maketKit() {
     visit(root,[],false)
     return {instances:instances.length,texts:texts.length,errors}
   }
-  return {component,main,loadFonts,audit}
+  // Build the allowlists from the connected Figma libraries, independently of
+  // the candidate frame and all route/Markdown data. Never modify this subtree.
+  async function auditBindings(root, allowed, required) {
+    const styles = new Map(), variables = new Map(), instances = new Map(), errors = []
+    const checks = [], sets = {}
+    for (const role of ['components','textStyles','paintStyles','effectStyles','variables']) {
+      sets[role] = new Set(allowed?.[role] || [])
+    }
+    if (!Array.isArray(required) || !required.length) errors.push(['missingControlPlan',root.id])
+    function verify(id, role, promise, valid, detail) {
+      checks.push(Promise.resolve(promise).then(item => {
+        if (!valid(item)) errors.push([role,id,detail])
+      }).catch(() => errors.push(['unresolved:'+role,id,detail])))
+    }
+    function linked(obj,role) {
+      return obj && obj.remote === true && !!obj.key && sets[role].has(obj.key)
+    }
+    function style(n, sid, type, role, location) {
+      if (!sid || sid===figma.mixed) return errors.push([role,n.id,location])
+      verify(n.id,role,once(styles,sid,() => figma.getStyleByIdAsync(sid)),
+        s => linked(s,role) && s.type===type, location)
+    }
+    function color(n, p, location) {
+      const id = p.boundVariables?.color?.id
+      if (!id) return errors.push(['rawColor',n.id,location])
+      verify(n.id,'variables',once(variables,id,() => figma.variables.getVariableByIdAsync(id)),
+        v => linked(v,'variables') && v.resolvedType==='COLOR',location)
+    }
+    function paints(n, list, sid, location, effect=false) {
+      if (list===figma.mixed) return errors.push(['mixedPaint',n.id,location])
+      if (!list?.length) return
+      if (sid) return style(n,sid,effect?'EFFECT':'PAINT',effect?'effectStyles':'paintStyles',location)
+      for (const p of list) {
+        if (p.gradientStops?.length) {
+          for (const stop of p.gradientStops) color(n,stop,location)
+        } else if (p.color || p.type==='SOLID') color(n,p,location)
+        else if (p.colors || (!effect && !['IMAGE','VIDEO'].includes(p.type))) {
+          errors.push(['unverifiedPaint',n.id,location])
+        }
+      }
+    }
+    function visit(n) {
+      if (n.type==='INSTANCE') {
+        // Re-read after swaps. Earlier calls to main() can be stale.
+        verify(n.id,'components',n.getMainComponentAsync(), c => {
+          if (!c?.remote || c.type!=='COMPONENT') return false
+          const keys = [c.key]
+          if (c.parent?.type==='COMPONENT_SET' && c.parent.remote) keys.push(c.parent.key)
+          instances.set(n.id,keys)
+          return keys.some(k => k && sets.components.has(k))
+        },n.name)
+      } else if (n.detachedInfo || n.type==='COMPONENT' || n.type==='COMPONENT_SET') {
+        errors.push(['detachedOrLocal',n.id])
+      }
+      if (n.type==='TEXT' || n.type==='TEXT_PATH') {
+        const segments = n.characters ? n.getStyledTextSegments(['textStyleId','fillStyleId','fills']) : [n]
+        if (!segments.length) errors.push(['missingTextRanges',n.id])
+        for (const seg of segments) {
+          const range = 'text@'+(seg.start || 0)
+          style(n,seg.textStyleId,'TEXT','textStyles',range)
+          paints(n,seg.fills,seg.fillStyleId,range)
+        }
+      } else paints(n,n.fills,n.fillStyleId,'fills')
+      paints(n,n.strokes,n.strokeStyleId,'strokes')
+      paints(n,n.effects,n.effectStyleId,'effects',true)
+      if (n.children) for (const child of n.children) visit(child)
+    }
+    const skip = figma.skipInvisibleInstanceChildren
+    try {
+      figma.skipInvisibleInstanceChildren = false
+      visit(root)
+      await Promise.all(checks)
+      for (const {id,key} of required || []) {
+        if (!key || !sets.components.has(key) || !instances.get(id)?.includes(key)) {
+          errors.push(['expectedInstance',id,key])
+        }
+      }
+    } finally { figma.skipInvisibleInstanceChildren = skip }
+    return {instances:instances.size,styles:styles.size,variables:variables.size,errors}
+  }
+  async function accept(root, allowed, required) {
+    const bindings = await auditBindings(root,allowed,required)
+    if (bindings.errors.length) throw Error('Library bindings: '+JSON.stringify(bindings.errors.slice(0,20)))
+    return bindings
+  }
+  return {component,main,loadFonts,audit,auditBindings,accept}
 }
 
 // Published collapsed menus and regular Gravity-UI Icons. Recheck on library changes.
@@ -180,6 +265,7 @@ async function maketClusterList(kit, src, dest, cfg) {
       check(Math.abs(probe.height-before-rowHeight)<.5,'Auto Layout')
     } finally {probe.remove()}
     const audit=kit.audit(root)
+    audit.bindings=await kit.accept(root,cfg.libraryKeys,cfg.controlPlan(root))
     for (let i=0;i<=rows.length;i++) {
       const a=actions.children[i],r=data.children[i]
       if (a.y!==r.y || a.height!==r.height || r.height!==(i?rowHeight:47) ||
